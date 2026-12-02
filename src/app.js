@@ -20,6 +20,19 @@ function createApp(wallet) {
     res.status(r.status).json(r.body);
   };
 
+  app.get('/', (_req, res) => {
+    res.json({
+      service: 'wallet-api',
+      endpoints: [
+        'POST /accounts',
+        'GET /accounts/:id',
+        'POST /accounts/:id/deposits',
+        'POST /transfers',
+        'GET /audit',
+      ],
+    });
+  });
+
   app.post('/accounts', (req, res) => {
     res.status(201).json(wallet.createAccount(req.body || {}));
   });

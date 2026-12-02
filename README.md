@@ -1,16 +1,19 @@
 # Wallet API
 
 Small wallet service: accounts hold a balance in **paise** (integer); money moves between them.
-Node 22.13+ (tested on 22 and 24), Express, and Node's built-in `node:sqlite`, so nothing native to compile.
+Node 22.13+ (tested on 22 and 24), Express, and Node's built-in `node:sqlite`, so there is nothing native to compile.
 
 ## Run
 
 ```
-npm install && npm start      # http://localhost:3000, data in ./wallet.db
+npm install
+npm start      # http://localhost:3000, data in ./wallet.db
 npm test
 ```
 
-Env: `PORT` (3000), `DB_PATH` (`./wallet.db`, use `:memory:` for throwaway).
+Env: `PORT` (default 3000), `DB_PATH` (default `./wallet.db`; use `:memory:` for throwaway data).
+
+Node prints an `ExperimentalWarning` for `node:sqlite`. It is harmless.
 
 ## API
 
@@ -23,7 +26,11 @@ Env: `PORT` (3000), `DB_PATH` (`./wallet.db`, use `:memory:` for throwaway).
 | GET | `/audit` | | sum of balances == sum of deposits |
 
 Deposits and transfers accept an optional `Idempotency-Key` header. A replay returns the original
-response with `Idempotent-Replayed: true`; same key + different body returns 422.
+response with `Idempotent-Replayed: true`. The same key with a different body returns 422.
+
+Errors look like `{ "error": { "code": "insufficient_funds", "message": "..." } }`.
+
+### Example (bash)
 
 ```
 A=$(curl -s -XPOST localhost:3000/accounts | jq -r .id)
@@ -35,20 +42,18 @@ curl -XPOST localhost:3000/transfers -H 'content-type: application/json' -H 'Ide
 
 ## How correctness is enforced
 
-- Debit is one guarded statement: `UPDATE ... SET balance = balance - ? WHERE id = ? AND balance >= ?`.
-  Zero rows changed means refused. The `CHECK (balance >= 0)` column constraint is a second line of defence.
+- The debit is one guarded statement: `UPDATE ... SET balance = balance - ? WHERE id = ? AND balance >= ?`.
+  Zero rows changed means the transfer is refused. The `CHECK (balance >= 0)` column constraint is a second line of defence.
 - Debit, credit, ledger row and idempotency record commit in one `BEGIN IMMEDIATE` transaction, so a
-  transfer is all-or-nothing and the key can't be recorded without the effect (or vice versa).
+  transfer is all-or-nothing and a key can't be recorded without its effect (or the reverse).
 - Amounts must be positive integers (no floats, so no rounding drift).
+- `node:sqlite` is synchronous, so one request's transaction never interleaves with another's.
 
-## Tests
+## Tests (`npm test`)
 
-Passing transfer, refused transfer, validation, idempotent replay, 300 concurrent HTTP transfers
-(total conserved, no negatives), 20 concurrent duplicates with one key, restart persistence.
-
-## One thing I'd change
-
-Idempotency records never expire and only successes are stored. I'd add a TTL/cleanup job, store
-refusals too (Stripe-style) so a retry sees the same answer, and move to Postgres with row locks
-(`SELECT ... FOR UPDATE` in a consistent id order) for multiple app instances; SQLite's single
-writer is what makes this version simple.
+- A transfer that works, and a transfer that is refused (balances unchanged).
+- Validation: bad amounts, unknown accounts, self-transfer.
+- Idempotent replay, and rejection of a reused key with a different body.
+- 300 HTTP transfers in concurrent waves of 50: total money conserved, no negative balances, some refusals.
+  (Waves keep the test from overflowing the OS connection queue on Windows.)
+- 20 simultaneous requests with one Idempotency-Key
