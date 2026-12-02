@@ -34,7 +34,10 @@ function createApp(wallet) {
   });
 
   app.post('/accounts', (req, res) => {
-    res.status(201).json(wallet.createAccount(req.body || {}));
+    if (Array.isArray(req.body)) {
+      throw new WalletError(400, 'invalid_request', 'account body must be a JSON object');
+    }
+    res.status(201).json(wallet.createAccount(req.body));
   });
 
   app.get('/accounts/:id', (req, res) => {
@@ -58,6 +61,9 @@ function createApp(wallet) {
     }
     if (err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: { code: 'invalid_json', message: 'malformed JSON body' } });
+    }
+    if (err.type === 'entity.too.large') {
+      return res.status(413).json({ error: { code: 'request_too_large', message: 'request body is too large' } });
     }
     console.error(err);
     res.status(500).json({ error: { code: 'internal', message: 'internal error' } });

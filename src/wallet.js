@@ -1,7 +1,8 @@
 'use strict';
 const crypto = require('node:crypto');
 
-const MAX_AMOUNT = 1_000_000_000_000; // 1e12 paise, keeps every value a safe JS integer
+const MAX_AMOUNT = 1_000_000_000_000;
+const MAX_BALANCE = Number.MAX_SAFE_INTEGER;
 
 class WalletError extends Error {
   constructor(status, code, message) {
@@ -62,9 +63,14 @@ function createWallet(db) {
     getKey: db.prepare('SELECT request_hash, response FROM idempotency_keys WHERE key = ?'),
     putKey: db.prepare(
       'INSERT INTO idempotency_keys (key, request_hash, response, created_at) VALUES (?, ?, ?, ?)'),
-    totalBalance: db.prepare('SELECT COALESCE(SUM(balance), 0) AS total FROM accounts'),
-    totalDeposited: db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM ledger WHERE type = 'deposit'"),
+    auditAmounts: db.prepare(`
+      SELECT 'balance' AS kind, balance AS amount FROM accounts
+      UNION ALL
+      SELECT 'deposit', amount FROM ledger WHERE type = 'deposit'
+    `),
   };
+
+  q.auditAmounts.setReadBigInts(true);
 
   const now = () => new Date().toISOString();
   const uid = () => crypto.randomUUID();
@@ -73,6 +79,13 @@ function createWallet(db) {
     const row = q.getAccount.get(id);
     if (!row) throw new WalletError(404, 'account_not_found', `account ${id} not found`);
     return row;
+  }
+
+  function credit(account, amount) {
+    if (amount > MAX_BALANCE - account.balance) {
+      throw new WalletError(422, 'balance_limit_exceeded', 'credit would exceed the account balance limit');
+    }
+    q.credit.run(amount, account.id);
   }
 
   // Runs fn inside one write transaction. If an idempotency key is given, the
@@ -126,8 +139,7 @@ function createWallet(db) {
       checkId(id, 'account id');
       checkAmount(amount);
       return run('deposit', { id, amount }, key, () => {
-        mustGet(id);
-        q.credit.run(amount, id);
+        credit(mustGet(id), amount);
         const txId = uid();
         q.insertLedger.run(txId, 'deposit', null, id, amount, now());
         return { status: 201, body: { id: txId, account: id, amount, balance: mustGet(id).balance } };
@@ -143,12 +155,12 @@ function createWallet(db) {
       }
       return run('transfer', { from, to, amount }, key, () => {
         mustGet(from);
-        mustGet(to);
+        const recipient = mustGet(to);
         const debited = q.debit.run(amount, from, amount);
         if (debited.changes === 0) {
           throw new WalletError(422, 'insufficient_funds', 'balance too low for this transfer');
         }
-        q.credit.run(amount, to);
+        credit(recipient, amount);
         const txId = uid();
         q.insertLedger.run(txId, 'transfer', from, to, amount, now());
         return {
@@ -164,9 +176,15 @@ function createWallet(db) {
 
     // Invariant check: money in the system == money ever deposited.
     audit() {
-      const balances = q.totalBalance.get().total;
-      const deposited = q.totalDeposited.get().total;
-      return { balances, deposited, ok: balances === deposited };
+      // Read both sets of amounts from the same SQLite snapshot.
+      let balances = 0n;
+      let deposited = 0n;
+      for (const { kind, amount } of q.auditAmounts.iterate()) {
+        if (kind === 'balance') balances += amount;
+        else deposited += amount;
+      }
+      const jsonValue = (total) => total <= BigInt(MAX_BALANCE) ? Number(total) : total.toString();
+      return { balances: jsonValue(balances), deposited: jsonValue(deposited), ok: balances === deposited };
     },
   };
 }

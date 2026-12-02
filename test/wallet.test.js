@@ -158,3 +158,66 @@ test('HTTP: full flow and error shapes', async () => {
     assert.equal((await call('GET', '/accounts/missing')).status, 404);
   });
 });
+test('credits at the safe balance limit succeed and larger credits roll back', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const wallet = createWallet(db);
+    const sender = wallet.createAccount();
+    const recipient = wallet.createAccount();
+    wallet.deposit(sender.id, 2);
+    const limit = Number.MAX_SAFE_INTEGER;
+    db.prepare('UPDATE accounts SET balance = ? WHERE id = ?').run(limit - 1, recipient.id);
+    assert.equal(wallet.deposit(recipient.id, 1).body.balance, limit);
+
+    const isLimitError = (error) => error.status === 422 && error.code === 'balance_limit_exceeded';
+    assert.throws(() => wallet.deposit(recipient.id, 1), isLimitError);
+    assert.throws(
+      () => wallet.transfer({ from: sender.id, to: recipient.id, amount: 1 }, 'too-large'),
+      isLimitError,
+    );
+    assert.equal(wallet.getAccount(sender.id).balance, 2);
+    assert.equal(wallet.getAccount(recipient.id).balance, limit);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM ledger').get().count, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM idempotency_keys').get().count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('audit returns exact decimal strings for totals above the safe integer limit', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const wallet = createWallet(db);
+    const a = wallet.createAccount();
+    const b = wallet.createAccount();
+    const limit = Number.MAX_SAFE_INTEGER;
+    const setBalance = db.prepare('UPDATE accounts SET balance = ? WHERE id = ?');
+    const deposit = db.prepare(
+      "INSERT INTO ledger (id, type, to_id, amount, created_at) VALUES (?, 'deposit', ?, ?, ?)",
+    );
+    const createdAt = new Date().toISOString();
+    for (const [account, amount] of [[a, limit], [b, 2]]) {
+      setBalance.run(amount, account.id);
+      deposit.run(account.id, account.id, amount, createdAt);
+    }
+    assert.deepEqual(wallet.audit(), {
+      balances: '9007199254740993',
+      deposited: '9007199254740993',
+      ok: true,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('HTTP: empty account requests work, arrays and oversized JSON are rejected', async () => {
+  await withServer(memWallet(), async (call) => {
+    assert.equal((await call('POST', '/accounts')).status, 201);
+    const array = await call('POST', '/accounts', []);
+    assert.equal(array.status, 400);
+    assert.equal(array.body.error.code, 'invalid_request');
+    const oversized = await call('POST', '/accounts', { owner: 'a'.repeat(110_000) });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.body.error.code, 'request_too_large');
+  });
+});

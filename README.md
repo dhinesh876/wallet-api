@@ -25,6 +25,8 @@ Node prints an `ExperimentalWarning` for `node:sqlite`. It is harmless.
 | POST | `/transfers` | `{ "from", "to", "amount" }` | 422 `insufficient_funds` if it would go below 0 |
 | GET | `/audit` | | sum of balances == sum of deposits |
 
+A deposit or transfer that would raise the recipient balance above `Number.MAX_SAFE_INTEGER` paise returns `422 balance_limit_exceeded`. Audit totals above that limit are returned as exact decimal strings.
+
 Deposits and transfers accept an optional `Idempotency-Key` header. A replay returns the original
 response with `Idempotent-Replayed: true`. The same key with a different body returns 422.
 
@@ -57,3 +59,7 @@ curl -XPOST localhost:3000/transfers -H 'content-type: application/json' -H 'Ide
 - 300 HTTP transfers in concurrent waves of 50: total money conserved, no negative balances, some refusals.
   (Waves keep the test from overflowing the OS connection queue on Windows.)
 - 20 simultaneous requests with one Idempotency-Key
+
+## What I’d change
+
+I’d add an integration test with two API processes sharing one SQLite file. The existing concurrency test sends simultaneous requests to one process. A second process would exercise SQLite’s write lock and show how the API handles contention across connections.
