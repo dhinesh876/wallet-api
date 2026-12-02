@@ -1,0 +1,15 @@
+{
+  "name": "wallet-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Small wallet API: accounts, deposits, transfers. Balances in paise.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=22.13" },
+  "dependencies": {
+    "express": "^4.21.0"
+  }
+}
