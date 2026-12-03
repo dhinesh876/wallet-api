@@ -1,9 +1,15 @@
 'use strict';
+
+// crypto is used for generating UUIDs and hashing
 const crypto = require('node:crypto');
 
+// MAX_AMOUNT is the maximum allowed amount for deposits and transfers (in paise)
 const MAX_AMOUNT = 1_000_000_000_000;
+
+//maximum balance is set to the maximum safe integer in JavaScript
 const MAX_BALANCE = Number.MAX_SAFE_INTEGER;
 
+//walletError is a custom error class that extends the built-in Error class. It includes additional properties for HTTP status code and error code.
 class WalletError extends Error {
   constructor(status, code, message) {
     super(message);
@@ -12,6 +18,8 @@ class WalletError extends Error {
   }
 }
 
+
+//schema defines the structure of the SQLite database, including tables for accounts, ledger entries, and idempotency keys. It ensures data integrity through constraints and relationships between tables.
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS accounts (
   id         TEXT PRIMARY KEY,
@@ -35,6 +43,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 );
 `;
 
+//checkAmount validates that the amount is a positive integer and does not exceed MAX_AMOUNT. If the validation fails, it throws a WalletError with an appropriate message.
 function checkAmount(amount) {
   if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_AMOUNT) {
     throw new WalletError(400, 'invalid_amount',
@@ -42,12 +51,14 @@ function checkAmount(amount) {
   }
 }
 
+//checkId validates that the provided value is a non-empty string. If the validation fails, it throws a WalletError with an appropriate message.
 function checkId(value, field) {
   if (typeof value !== 'string' || value.length === 0) {
     throw new WalletError(400, 'invalid_request', `${field} must be a non-empty string`);
   }
 }
 
+//createWallet initializes the wallet system with the provided SQLite database. It sets up the necessary tables and prepares SQL statements for various operations like creating accounts, depositing funds, transferring funds, and auditing the system. It also provides methods for handling idempotency keys to prevent duplicate processing of requests.
 function createWallet(db) {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
@@ -75,12 +86,14 @@ function createWallet(db) {
   const now = () => new Date().toISOString();
   const uid = () => crypto.randomUUID();
 
+  //mustGet retrieves an account by its ID. If the account does not exist, it throws a WalletError indicating that the account was not found.
   function mustGet(id) {
     const row = q.getAccount.get(id);
     if (!row) throw new WalletError(404, 'account_not_found', `account ${id} not found`);
     return row;
   }
 
+  //credit adds the specified amount to the account's balance. It checks if the new balance would exceed MAX_BALANCE and throws a WalletError if it does. Otherwise, it updates the account's balance in the database.
   function credit(account, amount) {
     if (amount > MAX_BALANCE - account.balance) {
       throw new WalletError(422, 'balance_limit_exceeded', 'credit would exceed the account balance limit');
@@ -108,6 +121,7 @@ function createWallet(db) {
       if (key) q.putKey.run(key, hash, JSON.stringify(result), now());
       return { ...result, replayed: false };
     };
+
     // BEGIN IMMEDIATE takes the write lock up front. node:sqlite is synchronous,
     // so one request's transaction never interleaves with another's.
     db.exec('BEGIN IMMEDIATE');
@@ -122,6 +136,7 @@ function createWallet(db) {
   }
 
   return {
+    //createAccount creates a new account with an optional owner name. It generates a unique ID for the account, inserts it into the database, and returns the account details. If the owner is provided, it must be a string; otherwise, a WalletError is thrown.
     createAccount({ owner } = {}) {
       if (owner !== undefined && typeof owner !== 'string') {
         throw new WalletError(400, 'invalid_request', 'owner must be a string');
@@ -131,10 +146,12 @@ function createWallet(db) {
       return q.getAccount.get(id);
     },
 
+    //getAccount retrieves an account by its ID. If the account does not exist, it throws a WalletError indicating that the account was not found.
     getAccount(id) {
       return mustGet(id);
     },
 
+    //deposit adds the specified amount to the account's balance. It validates the account ID and amount, then updates the account's balance in the database.
     deposit(id, amount, key) {
       checkId(id, 'account id');
       checkAmount(amount);
@@ -146,6 +163,7 @@ function createWallet(db) {
       });
     },
 
+    //transfer moves the specified amount from one account to another. It validates the source and destination account IDs, the amount, and ensures that the source and destination are not the same. It checks for sufficient funds in the source account and updates both accounts' balances in the database. If successful, it records the transfer in the ledger and returns the transaction details.
     transfer({ from, to, amount }, key) {
       checkId(from, 'from');
       checkId(to, 'to');
@@ -189,4 +207,5 @@ function createWallet(db) {
   };
 }
 
+//module.exports exports the createWallet function, WalletError class, and MAX_AMOUNT constant for use in other modules.
 module.exports = { createWallet, WalletError, MAX_AMOUNT };
