@@ -8,8 +8,10 @@ const { DatabaseSync } = require('node:sqlite');
 const { createWallet } = require('../src/wallet');
 const { createApp } = require('../src/app');
 
+// Create a wallet backed by an in-memory SQLite database for testing.
 const memWallet = () => createWallet(new DatabaseSync(':memory:'));
 
+// Helper to run a test with a temporary HTTP server for the wallet API.
 async function withServer(wallet, fn) {
   const server = createApp(wallet).listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;

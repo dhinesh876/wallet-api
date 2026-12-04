@@ -8,6 +8,7 @@ function createApp(wallet) {
   app.use(express.json());
 
   //idemKey retrieves the Idempotency-Key from the request headers. It validates the key's length and throws a WalletError if it is invalid. If the key is valid, it returns the key; otherwise, it returns undefined.
+
   const idemKey = (req) => {
     const k = req.get('Idempotency-Key');
     if (k === undefined) return undefined;
@@ -17,7 +18,7 @@ function createApp(wallet) {
     return k;
   };
 
-  //send sends the response to the client. If the response is a replayed idempotent request, it sets the 'Idempotent-Replayed' header to 'true'. It then sends the response with the appropriate status code and JSON body.
+  //send the response to the client. If the response is a replayed idempotent request, it sets the 'Idempotent-Replayed' header to 'true'. It then sends the response with the appropriate status code and JSON body.
   const send = (res, r) => {
     if (r.replayed) res.set('Idempotent-Replayed', 'true');
     res.status(r.status).json(r.body);
